@@ -102,6 +102,13 @@ app.jinja_env.globals["csrf_token"] = csrf_token
 
 
 @app.before_request
+def force_https():
+    # PythonAnywhere يمرر بروتوكول الزائر في هذا الترويسة؛ حوّل http إلى https
+    if os.environ.get("LOCAL_HTTP") != "1" and request.headers.get("X-Forwarded-Proto") == "http":
+        return redirect(request.url.replace("http://", "https://", 1), 301)
+
+
+@app.before_request
 def protect():
     if request.endpoint == "static":
         return
