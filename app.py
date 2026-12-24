@@ -5,7 +5,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import click
-from flask import Flask, abort, redirect, render_template, request, send_file, session, url_for
+from flask import Flask, abort, flash, g, redirect, render_template, request, send_file, session, url_for
 from werkzeug.security import check_password_hash, generate_password_hash
 
 BASE = Path(__file__).resolve().parent
@@ -13,6 +13,7 @@ FIELDS = ["name", "code", "qty", "place", "exp"]
 LABELS = ["اسم المادة", "الرمز / الوجبة", "الكمية", "موقع الخزن", "تاريخ الانتهاء"]
 STATES = {"bad": "منتهية", "warn": "قريبة", "ok": "صالحة"}
 INSERT = "INSERT INTO items(name,code,qty,place,exp) VALUES(?,?,?,?,?)"
+ROLES = {"viewer": "مشاهد", "entry": "مدخل", "admin": "مدير"}
 MAX_FAILS, LOCK_SECONDS = 5, 15 * 60
 DUMMY_HASH = generate_password_hash(secrets.token_hex(16))
 
@@ -57,6 +58,12 @@ def init_db():
     query("DB", "CREATE TABLE IF NOT EXISTS items(id INTEGER PRIMARY KEY, name TEXT NOT NULL, code TEXT, qty REAL, place TEXT, exp TEXT NOT NULL)")
     query("USERS_DB", "CREATE TABLE IF NOT EXISTS users(name TEXT PRIMARY KEY, hash TEXT NOT NULL)")
     query("USERS_DB", "CREATE TABLE IF NOT EXISTS fails(who TEXT, at REAL)")
+    # ترقية الجدول القديم: الحسابات الموجودة (أنشئت من الطرفية) تصبح مديرة
+    if "admin" not in [c["name"] for c in query("USERS_DB", "PRAGMA table_info(users)")]:
+        query("USERS_DB", "ALTER TABLE users ADD COLUMN admin INTEGER NOT NULL DEFAULT 0")
+        query("USERS_DB", "UPDATE users SET admin=1")
+    if "viewer" not in [c["name"] for c in query("USERS_DB", "PRAGMA table_info(users)")]:
+        query("USERS_DB", "ALTER TABLE users ADD COLUMN viewer INTEGER NOT NULL DEFAULT 0")
 
 
 def today():
@@ -102,13 +109,6 @@ app.jinja_env.globals["csrf_token"] = csrf_token
 
 
 @app.before_request
-def force_https():
-    # PythonAnywhere يمرر بروتوكول الزائر في هذا الترويسة؛ حوّل http إلى https
-    if os.environ.get("LOCAL_HTTP") != "1" and request.headers.get("X-Forwarded-Proto") == "http":
-        return redirect(request.url.replace("http://", "https://", 1), 301)
-
-
-@app.before_request
 def protect():
     if request.endpoint == "static":
         return
@@ -118,11 +118,16 @@ def protect():
             abort(400)
     if request.endpoint == "login":
         return
-    user = query("USERS_DB", "SELECT hash FROM users WHERE name=?", (session.get("user", ""),))
+    user = query("USERS_DB", "SELECT hash, admin, viewer FROM users WHERE name=?", (session.get("user", ""),))
     # تغيير كلمة السر أو حذف المستخدم ينهي جلساته
     if not user or session.get("stamp") != user[0]["hash"][-16:]:
         session.clear()
         return redirect(url_for("login"))
+    g.admin = bool(user[0]["admin"])
+    g.viewer = not g.admin and bool(user[0]["viewer"])
+    # المشاهد: عرض وبحث وطباعة وتقرير فقط
+    if g.viewer and request.endpoint in ("save", "delete", "import_json", "backup"):
+        abort(403)
 
 
 @app.after_request
@@ -169,6 +174,56 @@ def login():
 def logout():
     session.clear()
     return redirect(url_for("login"))
+
+
+@app.route("/users", methods=["GET", "POST"])
+def users():
+    if not g.admin:
+        abort(403)
+    if request.method == "POST":
+        name = request.form.get("name", "").strip()
+        password = request.form.get("password", "")
+        action = request.form.get("action")
+        exists = query("USERS_DB", "SELECT 1 FROM users WHERE name=?", (name,))
+        if action == "delete":
+            if name == session["user"]:
+                flash("لا يمكنك حذف حسابك.")
+            else:
+                query("USERS_DB", "DELETE FROM users WHERE name=?", (name,))
+                flash("تم حذف المستخدم.")
+        elif action == "role" and exists:
+            role = request.form.get("role")
+            if role not in ROLES:
+                abort(400)
+            if name == session["user"]:
+                flash("لا يمكنك تغيير صلاحية حسابك.")
+            else:
+                query("USERS_DB", "UPDATE users SET admin=?, viewer=? WHERE name=?",
+                      (int(role == "admin"), int(role == "viewer"), name))
+                flash("تم تغيير الصلاحية.")
+        elif not name or len(password) < 10:
+            flash("أدخل اسماً وكلمة سر من 10 أحرف على الأقل.")
+        elif action == "add":
+            role = request.form.get("role")
+            if role not in ROLES:
+                abort(400)
+            if exists:
+                flash("اسم المستخدم موجود مسبقاً.")
+            else:
+                query("USERS_DB", "INSERT INTO users(name,hash,admin,viewer) VALUES(?,?,?,?)",
+                      (name, generate_password_hash(password), int(role == "admin"), int(role == "viewer")))
+                flash("تمت إضافة المستخدم.")
+        elif action == "password" and exists:
+            hashed = generate_password_hash(password)
+            query("USERS_DB", "UPDATE users SET hash=? WHERE name=?", (hashed, name))
+            if name == session["user"]:
+                session["stamp"] = hashed[-16:]
+            flash("تم تغيير كلمة السر.")
+        else:
+            abort(400)
+        return redirect(url_for("users"), 303)
+    return render_template("users.html", roles=ROLES,
+                           users=query("USERS_DB", "SELECT name, admin, viewer FROM users ORDER BY name"))
 
 
 @app.get("/")
@@ -253,7 +308,9 @@ def set_password(name):
     password = click.prompt("كلمة السر", hide_input=True, confirmation_prompt=True)
     if len(password) < 10:
         raise click.ClickException("استخدم 10 أحرف على الأقل")
-    query("USERS_DB", "INSERT OR REPLACE INTO users VALUES(?,?)", (name.strip(), generate_password_hash(password)))
+    query("USERS_DB", "INSERT INTO users(name,hash,admin) VALUES(?,?,1) "
+          "ON CONFLICT(name) DO UPDATE SET hash=excluded.hash, admin=1, viewer=0",
+          (name.strip(), generate_password_hash(password)))
     click.echo("تم الحفظ")
 
 
