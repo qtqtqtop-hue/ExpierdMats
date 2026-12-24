@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block main %}
+<p><a href="{{ url_for('index') }}">العودة إلى المخزن</a></p>
+{% for m in get_flashed_messages() %}<div class="card" role="status">{{ m }}</div>{% endfor %}
+<form class="card" method="post">
+<input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="action" value="add">
+<label>اسم المستخدم<input name="name" autocomplete="off" required></label>
+<label>كلمة السر<input name="password" type="password" minlength="10" autocomplete="new-password" required></label>
+<label>الصلاحية<select name="role">{% for k, v in roles.items() %}<option value="{{ k }}">{{ v }}</option>{% endfor %}</select></label>
+<button>إضافة مستخدم</button>
+</form>
+<div class="wrap"><table>
+<tr><th>المستخدم</th><th>الصلاحية</th><th>كلمة سر جديدة</th><th>حذف</th></tr>
+{% for u in users %}<tr><td>{{ u.name }}</td>{% set role = 'admin' if u.admin else 'viewer' if u.viewer else 'entry' %}
+<td>{% if u.name == session.user %}{{ roles[role] }}{% else %}<form method="post"><input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="action" value="role"><input type="hidden" name="name" value="{{ u.name }}">
+<select name="role" aria-label="الصلاحية">{% for k, v in roles.items() %}<option value="{{ k }}" {% if k == role %}selected{% endif %}>{{ v }}</option>{% endfor %}</select> <button>حفظ</button></form>{% endif %}</td>
+<td><form method="post"><input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="action" value="password"><input type="hidden" name="name" value="{{ u.name }}">
+<input name="password" type="password" minlength="10" autocomplete="new-password" aria-label="كلمة سر جديدة" required> <button>تغيير</button></form></td>
+<td>{% if u.name != session.user %}<form class="del" method="post"><input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="action" value="delete"><input type="hidden" name="name" value="{{ u.name }}"><button>حذف</button></form>{% endif %}</td></tr>{% endfor %}
+</table></div>
+<script src="{{ url_for('static', filename='users.js') }}"></script>
+{% endblock %}
