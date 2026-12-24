@@ -1,5 +1,5 @@
 const imp = document.getElementById('imp'), f = document.getElementById('f');
-f.onchange = async () => { imp.elements.data.value = await f.files[0].text(); imp.submit(); };
+if (f) f.onchange = async () => { imp.elements.data.value = await f.files[0].text(); imp.submit(); };
 document.getElementById('print').onclick = () => print();
 document.querySelectorAll('form.del').forEach(x => x.onsubmit = () => confirm('حذف المادة؟'));
 if (+imp.dataset.alert) addEventListener('click', () => {
